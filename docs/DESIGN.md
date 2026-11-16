@@ -20,29 +20,42 @@
 核心层拿到 `ServerPort` 之后会做一次 `instanceof MutableKeymap` 判断，有就用改写，
 没有就走"只携带键符"的路径。这样专用键那种宿主不必勉强实现用不上的方法。
 
-## 为什么 keysym 要可插拔
+## keysym 是怎么进到 Wine 的
 
-这件事是实测定出来的，不是设计洁癖。
+这一点必须说清楚，不然会误以为「往事件里塞什么 Wine 就收什么」。
 
-搜集到的实现里，同一个汉字有三种下发给 Wine 的写法：
+实际链路是：
 
 ```
-0x01000000 | 码位     标准 Unicode keysym
-0x01000000 + 码位     某些分支对所有码位都加前缀
-码位                  直接把码位当 keysym
+setKeyPress(keycode, keysym)
+  → InputDeviceManager.onKeyPress
+      → 如果 keycode 当前没映射这个 keysym：
+            keyboard.setKeysyms(keycode, keysym, keysym)    写进 keymap
+            sendEvent(MappingNotify(KEYBOARD, keycode, 1))   通知客户端映射变了
+      → sendEvent(KeyPress(keycode, ...))                   发按键，只带 keycode
 ```
 
-前两种在码位小于 `0x01000000` 时结果完全一样，只在对 ASCII 的处理上有差别：标准写法
-对 ASCII 不加前缀，全加写法连 ASCII 都加。第三种连中文都不加。
+**KeyPress 事件里没有 keysym**，只有键码。keysym 是通过 keymap 让客户端自己查的，
+Wine 收到 MappingNotify 后会重新拉一次 keyboard mapping，更新自己的映射表，
+再在收到 KeyPress 时用 keycode 查出 keysym，最后按 Wine 的规则转成字符。
 
-三种在各自的 XServer 上都能工作，因为 X 协议的 keysym 字段本来就是 32 位任意的，
-宿主往事件里写什么，Wine 就收到什么。问题在于换一个分支之后，Wine 那边认不认。
-这不是能靠读代码推出来的事，只能在设备上试。
+Wine 端那条规则在 `winex11.drv` 里：keysym 落在 `0x01000000~0x0110ffff` 区间时，
+减去 `0x01000000` 就是 Unicode 码位。所以标准写法能出字，是把 keysym 伪装成了
+Wine 认识的 Unicode keysym；裸码位落在普通 keysym 区间，Wine 按普通符号去查，
+中文查不到。
 
-所以做成策略。出问题的时候：
+明白这一点之后，「三种写法」其实只有两种真实存在：
+
+- 标准 Unicode（`0x01000000 | 码位`，ASCII 不加）：bionic 系和 ewt45 系都用这个
+- 全加前缀（对 ASCII 也加）：少数分支这么干
+
+「裸码位」没有找到实际在用的分支，留在策略里只是为了排查假设，不作为推荐。
+
+即便如此，仍然做成策略而不是写死一种。两个原因：换分支时不用改核心代码，只改一行配置；
+排查「某个游戏里打不出字」时可以逐一切换排除，不用重新编一版去试。
 
 ```java
-.keysymPolicy(KeysymPolicies.raw())   // 换一行
+.keysymPolicy(KeysymPolicies.alwaysPrefixed())   // 换一行
 ```
 
 不用改核心逻辑，也不用重编另一个分支的版本。

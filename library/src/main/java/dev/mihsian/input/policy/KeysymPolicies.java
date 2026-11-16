@@ -14,9 +14,10 @@ package dev.mihsian.input.policy;
  *   <tr><td>{@link #raw()}</td><td>0x61</td><td>0x4E2D</td></tr>
  * </table>
  *
- * <p>注：{@code alwaysPrefixed} 对应某些分支的实现，它对 ASCII 也加了前缀；
- * {@code raw} 对应另一种实现，它连中文都不加前缀，直接把码位当 keysym 发出去。
- * 两者都能被各自的 XServer 接受，但不能互相替换。</p>
+ * <p>注：{@code unicode} 是主流写法，bionic 系和 ewt45 系都用这个；
+ * {@code alwaysPrefixed} 是少数分支的做法，对 ASCII 也加前缀；
+ * {@code raw} 没有找到实际在用的分支，留在代码里只用于排查"宿主自己会包装码位"
+ * 这种假设，不建议作为默认。</p>
  */
 public final class KeysymPolicies {
 
@@ -85,8 +86,10 @@ public final class KeysymPolicies {
     /**
      * 裸码位：不加任何前缀，直接把码位当 keysym。
      *
-     * <p>用于验证"宿主自己会把码位包装成 keysym"的情况。中文用这个策略时
-     * 下发的是 0x4E2D 而不是 0x01004E2D，Wine 端能否识别取决于宿主实现。</p>
+     * <p><b>仅用于排查。</b>没有找到实际在用的分支是这样写的。Wine 端按
+     * {@code 0x01000000~0x0110ffff} 的区间识别 Unicode keysym，裸码位落在普通
+     * keysym 区间，中文通常解不出来。留在这里是为了验证"宿主自己会包装码位"
+     * 这个假设，不作为推荐配置。</p>
      */
     public static KeysymPolicy raw() {
         return new KeysymPolicy() {

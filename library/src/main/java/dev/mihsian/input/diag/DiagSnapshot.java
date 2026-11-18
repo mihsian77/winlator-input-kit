@@ -15,10 +15,13 @@ public final class DiagSnapshot {
     public final long latencyMaxMs;
     /** 延迟分桶计数，依次为 &lt;1 / &lt;5 / &lt;10 / &lt;20 / &lt;50 / &gt;=50 毫秒。 */
     public final long[] latencyBuckets;
+    /** 走兜底通道交付的累计字符数。 */
+    public final long fallbackChars;
 
     DiagSnapshot(long accepted, long droppedQueueFull, long droppedUnavailable,
                  long dispatched, long failed, long queuePeak,
-                 double latencyAvgMs, long latencyMaxMs, long[] latencyBuckets) {
+                 double latencyAvgMs, long latencyMaxMs, long[] latencyBuckets,
+                 long fallbackChars) {
         this.accepted = accepted;
         this.droppedQueueFull = droppedQueueFull;
         this.droppedUnavailable = droppedUnavailable;
@@ -28,6 +31,7 @@ public final class DiagSnapshot {
         this.latencyAvgMs = latencyAvgMs;
         this.latencyMaxMs = latencyMaxMs;
         this.latencyBuckets = latencyBuckets;
+        this.fallbackChars = fallbackChars;
     }
 
     @Override
@@ -47,6 +51,7 @@ public final class DiagSnapshot {
           .append(" <20:").append(latencyBuckets[3])
           .append(" <50:").append(latencyBuckets[4])
           .append(" >=50:").append(latencyBuckets[5]);
+        sb.append('\n').append("兜底交付字符 ").append(fallbackChars);
         return sb.toString();
     }
 }

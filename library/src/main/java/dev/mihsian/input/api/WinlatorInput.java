@@ -79,6 +79,18 @@ public final class WinlatorInput {
         return dispatcher.availableSlots();
     }
 
+    /** 兜底缓冲区中尚未交付的字符数。未配置兜底时恒为 0。 */
+    public int pendingFallback() {
+        return dispatcher.pendingFallback();
+    }
+
+    /**
+     * 立即交付兜底缓冲内容。宿主在 XServer 恢复、或用户切到可以粘贴的界面时调用。
+     */
+    public void flushFallback() {
+        dispatcher.flushFallback();
+    }
+
     /** 诊断快照，可 toString 直接贴出去。 */
     public DiagSnapshot diag() {
         return dispatcher.diag();

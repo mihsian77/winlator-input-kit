@@ -6,6 +6,7 @@ import dev.mihsian.input.api.Logger;
 import dev.mihsian.input.diag.DiagSnapshot;
 import dev.mihsian.input.policy.KeysymPolicy;
 import dev.mihsian.input.policy.SlotPolicy;
+import dev.mihsian.input.spi.FallbackSink;
 import dev.mihsian.input.spi.MutableKeymap;
 import dev.mihsian.input.spi.ServerPort;
 
@@ -37,6 +38,10 @@ public final class CharDispatcher {
     private final SlotPool pool;
     private final int pressDurationMs;
     private final Logger logger;
+    private final FallbackSink fallback;
+    private final int fallbackLimit;
+    private final StringBuilder fallbackBuffer = new StringBuilder();
+    private final Object fallbackLock = new Object();
     private final dev.mihsian.input.diag.Counters counters = new dev.mihsian.input.diag.Counters();
     private final BlockingQueue<Integer> queue;
 
@@ -53,6 +58,8 @@ public final class CharDispatcher {
         this.slotPolicy = config.slotPolicy();
         this.pressDurationMs = config.pressDurationMs();
         this.logger = config.logger();
+        this.fallback = config.fallbackSink();
+        this.fallbackLimit = config.fallbackLimit();
         this.pool = new SlotPool(slotPolicy.keycodes());
         this.queue = new LinkedBlockingQueue<>(config.queueCapacity());
     }
@@ -64,8 +71,20 @@ public final class CharDispatcher {
      */
     public CommitResult offer(int codepoint) {
         if (shutdown) return CommitResult.DROPPED_UNAVAILABLE;
-        if (!isAvailable()) return CommitResult.DROPPED_UNAVAILABLE;
+        if (!isAvailable()) {
+            if (fallback != null) {
+                appendFallback(codepoint);
+                return CommitResult.ACCEPTED;
+            }
+            counters.onDroppedUnavailable();
+            logger.warn("宿主不可用，丢弃码位 U+" + Integer.toHexString(codepoint), null);
+            return CommitResult.DROPPED_UNAVAILABLE;
+        }
         if (!queue.offer(codepoint)) {
+            if (fallback != null) {
+                appendFallback(codepoint);
+                return CommitResult.ACCEPTED;
+            }
             counters.onDroppedQueueFull();
             logger.warn("队列已满，丢弃码位 U+" + Integer.toHexString(codepoint), null);
             return CommitResult.DROPPED_QUEUE_FULL;
@@ -124,6 +143,27 @@ public final class CharDispatcher {
         return pool.available();
     }
 
+    /** 兜底缓冲区中尚未交付的字符数。 */
+    public int pendingFallback() {
+        synchronized (fallbackLock) {
+            return fallbackBuffer.length();
+        }
+    }
+
+    /**
+     * 立即交付兜底缓冲里的内容。没有内容或未配置兜底时无动作。
+     */
+    public void flushFallback() {
+        if (fallback == null) return;
+        String text;
+        synchronized (fallbackLock) {
+            if (fallbackBuffer.length() == 0) return;
+            text = fallbackBuffer.toString();
+            fallbackBuffer.setLength(0);
+        }
+        deliver(text);
+    }
+
     /** 后台线程是否在跑。 */
     public boolean isWorkerAlive() {
         Thread t = worker;
@@ -147,6 +187,37 @@ public final class CharDispatcher {
             worker = null;
         }
         counters.reset();
+    }
+
+    // ---------------------------------------------------------------- 兜底
+
+    private void appendFallback(int codepoint) {
+        String chunk;
+        try {
+            chunk = new String(Character.toChars(codepoint));
+        } catch (IllegalArgumentException e) {
+            logger.warn("非法码位 U+" + Integer.toHexString(codepoint), e);
+            return;
+        }
+        String toDeliver = null;
+        synchronized (fallbackLock) {
+            fallbackBuffer.append(chunk);
+            if (fallbackBuffer.length() >= fallbackLimit) {
+                toDeliver = fallbackBuffer.toString();
+                fallbackBuffer.setLength(0);
+            }
+        }
+        if (toDeliver != null) deliver(toDeliver);
+    }
+
+    private void deliver(String text) {
+        try {
+            fallback.deliver(text);
+            counters.onFallback(text.length());
+        } catch (Throwable t) {
+            counters.onFailed();
+            logger.warn("兜底交付失败", t);
+        }
     }
 
     // ---------------------------------------------------------------- 内部

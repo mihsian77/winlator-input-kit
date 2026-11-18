@@ -61,6 +61,17 @@ InputConfig.builder()
     .build()
 ```
 
+不确定目标分支该用哪组合？`BranchPresets` 里有现成的：
+
+```java
+InputConfig cfg = BranchPresets.bionic()   // 或 nm() / pulse(customKeycodes) / generic()
+    .fallbackSink(sink)                    // 队列满、连接断了转剪贴板
+    .build();
+```
+
+预设参数来自对两个整合版 APK 的逆向，三个分支的载体键和 keysym 前缀都不一样，
+别混用。
+
 `logger` 是个小接口，宿主可以接到 `android.util.Log`，纯 JVM 测试里接 `System.out`
 或者不接。核心层不依赖 Android SDK，所以单测可以直接在 JVM 上跑。
 
@@ -101,11 +112,13 @@ InputConfig.builder()
 
 ```
 library/src/main/java/dev/mihsian/input/
-├── api/     WinlatorInput  InputConfig  CommitResult  Logger
-├── core/    CharDispatcher  SlotPool
-├── spi/     ServerPort  MutableKeymap
-├── policy/  KeysymPolicies  SlotPolicies
-└── diag/    Counters  DiagSnapshot
+├── api/      WinlatorInput  InputConfig  CommitResult  Logger
+├── core/     CharDispatcher  SlotPool
+├── spi/      ServerPort  MutableKeymap  FallbackSink
+├── policy/   KeysymPolicies  SlotPolicies
+├── branch/   BranchPresets
+├── android/  KeyEventBridge
+└── diag/     Counters  DiagSnapshot
 ```
 
 设计取舍写在 [docs/DESIGN.md](docs/DESIGN.md)。

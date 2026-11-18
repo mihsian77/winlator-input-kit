@@ -22,6 +22,7 @@ public final class Counters {
     private final AtomicLong dispatched = new AtomicLong();
     private final AtomicLong failed = new AtomicLong();
     private final AtomicLong queuePeak = new AtomicLong();
+    private final AtomicLong fallbackChars = new AtomicLong();
     private final AtomicLong latencyMax = new AtomicLong();
     private final AtomicLong latencyTotal = new AtomicLong();
     private final long[] latencyBuckets = new long[LATENCY_BUCKETS.length + 1];
@@ -31,6 +32,9 @@ public final class Counters {
     public void onDroppedUnavailable() { droppedUnavailable.incrementAndGet(); }
     public void onFailed() { failed.incrementAndGet(); }
     public void onDispatched() { dispatched.incrementAndGet(); }
+
+    /** 记录一次兜底交付的字符数。 */
+    public void onFallback(int chars) { fallbackChars.addAndGet(chars); }
 
     /** 记录队列当前深度，用于观察峰值。 */
     public void onQueueDepth(int depth) {
@@ -73,7 +77,8 @@ public final class Counters {
                 queuePeak.get(),
                 avg,
                 latencyMax.get(),
-                buckets);
+                buckets,
+                fallbackChars.get());
     }
 
     /** 供内部复位使用（shutdown 后）。 */
@@ -86,6 +91,7 @@ public final class Counters {
         queuePeak.set(0);
         latencyMax.set(0);
         latencyTotal.set(0);
+        fallbackChars.set(0);
         synchronized (this) {
             for (int i = 0; i < latencyBuckets.length; i++) latencyBuckets[i] = 0;
         }

@@ -1,6 +1,6 @@
 # 集成指南
 
-本文说明如何把 `winlator-chinese-input` 集成到你的 Winlator 分支中。
+本文说明如何把 `winlator-input-kit` 集成到你的 Winlator 分支中。
 
 ---
 
@@ -66,6 +66,15 @@ public class WinlatorXServerBridge implements XServerBridge {
 
 > 不同分支的 XServer 方法名可能不同（`sendKeyCode` / `injectKey` / `keyAction` 等），
 > 按实际签名对接即可。核心是三件事：**发键、读键符、写键符**。
+
+> **陷阱：`setKeySym` 在带自动键位映射的分支上要留空。** 部分 Winlator 分支（nm 及
+> 其衍生）的 InputDeviceManager 在 KeyPress 时发现 keysym 不在当前 keymap，会自动
+> 改写映射并向焦点窗口发 MappingNotify。如果你的分支也是这套机制，桥的 `setKeySym`
+> 不要再直接写键位表——先写数组会让"该键位是否已映射"的检查误判为已映射，自动
+> 通知被跳过，客户端拿不到新键位，注入出来的还是桩键原本的键。留空后映射改写
+> 交给宿主的自动机制即可，代价只是最后一次注入的 keysym 会留在客户端 keymap
+> 里，下次注入自动覆盖。
+> 只有在宿主完全不做自动映射时，才按上面的示例真写键位表。
 
 ### 3. 在 Activity 中持有并使用
 
@@ -137,3 +146,81 @@ public boolean commitText(CharSequence text, int newCursorPosition) {
 | 某游戏按键失灵 | 该游戏可能用到了默认小键盘键，用 `setKeyPool()` 换成该游戏不用的键 |
 | ANR / 卡顿 | 确认没有在主线程调用 `enqueueString` 之外的阻塞方法；本库内部已用后台线程 |
 | 重复输入 | `handleAndroidKeyEvent` / `commitText` 返回 true 后，确保不再把事件转发给 Winlator |
+| 映射通知收不到 | 宿主若带自动键位映射机制，`setKeySym` 要留空（见上文陷阱）；两者只能选一个做映射改写 |
+
+---
+
+## 四、用 WinlatorInput 快速接入（推荐）
+
+`ChineseInput`/`ChineseInputPro` 是最早的桩键池通路；新代码建议用 `WinlatorInput`
+门面，注入策略（键符写法、键位池、兜底）都在 `InputConfig` 里配，换分支基本不用
+碰代码。完整接法三步：
+
+```java
+// 1. Activity 里惰性创建，BranchPresets 选与你分支键位一致的预设
+public boolean toggleChineseInput() {
+    if (input == null) {
+        input = WinlatorInput.create(new ServerPort() {
+            public void press(int keycode, int keysym) {
+                XKeycode x = xServer.keyboard.getMappedKeycode(keycode);
+                if (x != null) xServer.injectKeyPress(x, keysym);
+            }
+            public void release(int keycode) {
+                XKeycode x = xServer.keyboard.getMappedKeycode(keycode);
+                if (x != null) xServer.injectKeyRelease(x);
+            }
+            public boolean isAvailable() { return xServer != null; }
+        }, BranchPresets.bionic().build());
+    }
+    active = !active;
+    return active; // 激活后 AppUtils.showKeyboard(activity) 弹软键盘
+}
+
+// 2. dispatchKeyEvent 里拦截输入法上屏的字符
+@Override
+public boolean dispatchKeyEvent(KeyEvent event) {
+    if (active && KeyEventBridge.handle(input,
+            event.getAction(), event.getCharacters(), event.getUnicodeChar())) {
+        return true;
+    }
+    return super.dispatchKeyEvent(event);
+}
+
+// 3. 粘贴模式（可选）：ChineseInputPro 走 XServerBridge，与 WinlatorInput 并存互不干扰
+public int pasteChineseInput() {
+    if (pasteInput == null) pasteInput = new ChineseInputPro(bridge);
+    return pasteInput.pasteFromClipboard(this).length();
+}
+```
+
+两条通路可以并存：`WinlatorInput` 管软键盘逐字上屏，`ChineseInputPro` 管剪贴板
+整段粘贴（给逐字注入会丢字的软件用）。onDestroy 里各 `release()` / `shutdown()`。
+
+---
+
+## 五、悬浮按钮面板
+
+`com.winlator.input.ui.FloatingPanel` 是纯 android.* 的悬浮按钮组件（无 androidx、
+无资源文件），带拖拽换位和位置记忆，配合输入开关用正好：
+
+```java
+FloatingPanel panel = FloatingPanel.attach(activity, R.id.FLXServerDisplay,
+        PreferenceManager.getDefaultSharedPreferences(activity), "floating_btn",
+        new FloatingPanel.Callback() {
+            public void onClick(String tag, TextView button) {
+                if ("keyboard".equals(tag))
+                    button.setText(activity.toggleChineseInput() ? "中文输入" : "键盘");
+                else if ("pause".equals(tag))
+                    button.setText(togglePause() ? "继续" : "暂停");
+            }
+            public boolean onLongClick(String tag, TextView button) {
+                if ("keyboard".equals(tag)) { paste(); return true; }
+                return false;
+            }
+        });
+panel.addButton("pause", "暂停");
+panel.addButton("keyboard", "键盘");
+```
+
+位置记忆键用 `前缀_x` / `前缀_y` 存在传入的 SharedPreferences 里，老用户已记忆的
+位置沿用旧键名即可无损升级。

@@ -3,6 +3,15 @@
 往 Winlator 这类跑在 Android 上的 Wine 环境里输入字符的小库。主要解决中文输入，
 同时把"不同分支用的写法不一样"这件事做成配置，换个值就能适配，不用改代码。
 
+## 库里有什么
+
+- `WinlatorInput`（`dev.mihsian.input.api`）：新门面，注入策略配置化，推荐接入入口
+- `ChineseInput` / `ChineseInputPro`（`com.winlator.input`）：小键盘桩键池通路，
+  Pro 版带剪贴板粘贴模式
+- `ServerPort` / `XServerBridge`（SPI）：宿主只需要实现的两个薄接口
+- `FloatingPanel`（`com.winlator.input.ui`）：悬浮按钮面板，拖拽换位 + 位置记忆，
+  纯 android.* 实现
+
 ## 解决什么问题
 
 Winlator 的 XServer 是 Java 写的，Wine 连上来之后，字符要变成 X11 键盘事件才能进去。

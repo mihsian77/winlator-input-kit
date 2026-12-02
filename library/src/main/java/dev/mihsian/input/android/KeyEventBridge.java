@@ -54,9 +54,11 @@ public final class KeyEventBridge {
         return false;
     }
 
-    /** 可打印码位判定：排除 C0 控制字符与 DEL。 */
+    /** 可打印码位判定：排除 C0、C1 控制字符与 DEL。 */
     static boolean isPrintable(int codepoint) {
         if (codepoint <= 0x1F || codepoint == 0x7F) return false;
+        // C1 区（0x80~0x9F）也是控制字符，unicode 策略会按原码位发出去，wine 侧出怪字符
+        if (codepoint >= 0x80 && codepoint <= 0x9F) return false;
         return Character.isDefined(codepoint)
                 || (codepoint >= 0x10000 && codepoint <= 0x10FFFF);
     }

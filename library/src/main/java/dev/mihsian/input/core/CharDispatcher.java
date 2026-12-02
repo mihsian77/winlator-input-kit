@@ -284,6 +284,7 @@ public final class CharDispatcher {
 
         boolean needRestore = false;
         int saved = 0;
+        boolean pressed = false;
         long startNs = System.nanoTime();
         try {
             if (slotPolicy.needsMutableKeymap() && mutable != null) {
@@ -292,13 +293,23 @@ public final class CharDispatcher {
                 mutable.setKeysym(slot, keysym);
             }
             port.press(slot, keysym);
+            pressed = true;
             Thread.sleep(pressDurationMs);
-            port.release(slot);
-            counters.onDispatched();
-        } catch (Throwable t) {
-            counters.onFailed();
+        }
+        catch (Throwable t) {
             logger.warn("派发 U+" + Integer.toHexString(codepoint) + " 失败", t);
-        } finally {
+        }
+        finally {
+            // 借到键位就一定要抬起来：sleep 被中断、宿主抛异常都不能把键留在按下态
+            try {
+                port.release(slot);
+            }
+            catch (Throwable t) {
+                logger.warn("抬起失败 keycode=" + slot, t);
+            }
+            if (pressed) counters.onDispatched();
+            else counters.onFailed();
+
             if (needRestore) {
                 try {
                     mutable.setKeysym(slot, saved);
@@ -308,7 +319,6 @@ public final class CharDispatcher {
             }
             pool.release(slot);
             counters.onLatency((System.nanoTime() - startNs) / 1_000_000L);
-            if (Thread.currentThread().isInterrupted()) return;
         }
     }
 }

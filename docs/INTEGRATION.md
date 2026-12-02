@@ -67,14 +67,16 @@ public class WinlatorXServerBridge implements XServerBridge {
 > 不同分支的 XServer 方法名可能不同（`sendKeyCode` / `injectKey` / `keyAction` 等），
 > 按实际签名对接即可。核心是三件事：**发键、读键符、写键符**。
 
-> **陷阱：`setKeySym` 在带自动键位映射的分支上要留空。** 部分 Winlator 分支（nm 及
+> **陷阱：`setKeySym` 必须能写也必须能还原，不能留空。** 部分 Winlator 分支（nm 及
 > 其衍生）的 InputDeviceManager 在 KeyPress 时发现 keysym 不在当前 keymap，会自动
-> 改写映射并向焦点窗口发 MappingNotify。如果你的分支也是这套机制，桥的 `setKeySym`
-> 不要再直接写键位表——先写数组会让"该键位是否已映射"的检查误判为已映射，自动
-> 通知被跳过，客户端拿不到新键位，注入出来的还是桩键原本的键。留空后映射改写
-> 交给宿主的自动机制即可，代价只是最后一次注入的 keysym 会留在客户端 keymap
-> 里，下次注入自动覆盖。
-> 只有在宿主完全不做自动映射时，才按上面的示例真写键位表。
+> 改写映射并发 MappingNotify——但这条自动路径**只有改写，没有恢复**。桥如果留空，
+> 桩键会被永久改成上一次输入的字符：用户退出中文输入后按小键盘 0，打出来的是最后
+> 输入的那个字。
+>
+> 正确做法是桥真写键位表并广播 MappingNotify，注入完由派发器把原 keysym 写回去。
+> 先写数组会不会让"该键位是否已映射"的检查误判？会，所以写的时候要同时改映射和发
+> 通知，别指望宿主的自动机制兜底。宿主需要在键位改动后广播 MappingNotify 给所有
+> 已完成握手的客户端，只发焦点窗口的话，切窗口后对方还在用旧映射。
 
 ### 3. 在 Activity 中持有并使用
 

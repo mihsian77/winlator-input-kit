@@ -21,8 +21,20 @@ public final class SlotPool {
         if (keycodes == null || keycodes.length == 0) {
             throw new IllegalArgumentException("keycodes 不能为空");
         }
-        this.keycodes = keycodes.clone();
+        // 重复键码会让按值归还清错槽位，构造时去重，保留首次出现的顺序
+        this.keycodes = dedupe(keycodes);
         this.occupied = new boolean[this.keycodes.length];
+    }
+
+    private static int[] dedupe(int[] source) {
+        int[] tmp = new int[source.length];
+        int n = 0;
+        outer:
+        for (int code : source) {
+            for (int i = 0; i < n; i++) if (tmp[i] == code) continue outer;
+            tmp[n++] = code;
+        }
+        return n == source.length ? tmp : Arrays.copyOf(tmp, n);
     }
 
     /**

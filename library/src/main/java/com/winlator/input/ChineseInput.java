@@ -52,7 +52,7 @@ public class ChineseInput {
      * <p>取值遵循 X.Org evdev 标准键位（input event code + 8）。若所集成的 Winlator
      * 分支中 XServer 的键位表不同，请通过 {@link #setKeyPool(int[])} 覆盖为实际键码。</p>
      */
-    private static int[] KEY_POOL = new int[]{
+    private int[] keyPool = new int[]{
             90, // KP_0  (XK_KP_0   = 0xFFB0)
             87, // KP_1  (XK_KP_1   = 0xFFB1)
             88, // KP_2  (XK_KP_2   = 0xFFB2)
@@ -71,8 +71,8 @@ public class ChineseInput {
             104 // KP_Enter   (0xFF8D)
     };
 
-    /** 键池占用标记（与 {@link #KEY_POOL} 下标一一对应）。 */
-    private final boolean[] occupied = new boolean[KEY_POOL.length];
+    /** 键池占用标记（与 {@link #keyPool} 下标一一对应，长度随池重建）。 */
+    private boolean[] occupied = new boolean[keyPool.length];
 
     /** 字符队列（有界）。 */
     private final BlockingQueue<Character> inputQueue;
@@ -97,6 +97,7 @@ public class ChineseInput {
 
     /** 已处理字符计数。 */
     private volatile int processedChars = 0;
+
 
     /** 字符按下与抬起之间的延迟（毫秒），范围 1~50。 */
     private volatile int charDelayMs = 8;
@@ -161,9 +162,9 @@ public class ChineseInput {
      */
     public synchronized void setKeyPool(int[] pool) {
         if (pool == null || pool.length == 0) return;
-        KEY_POOL = pool.clone();
-        // 重建占用表
-        for (int i = 0; i < occupied.length; i++) occupied[i] = false;
+        this.keyPool = pool.clone();
+        // 占用表跟着池重建：池长度可以变，不能沿用旧长度的数组
+        this.occupied = new boolean[this.keyPool.length];
     }
 
     /**
@@ -180,8 +181,9 @@ public class ChineseInput {
         // 仅在按下时注入一次，避免重复
         if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
         int ch = event.getUnicodeChar();
-        if (ch >= 0x20 && ch < 0x7F) {
-            enqueueString(String.valueOf((char) ch));
+        // 与新桥 KeyEventBridge.isPrintable 保持同一判定，避免两条通路对同一输入行为不同
+        if (ch > 0x1F && ch != 0x7F && !(ch >= 0x80 && ch <= 0x9F) && Character.isDefined(ch)) {
+            enqueueString(new String(Character.toChars(ch)));
             return true;
         }
         return false;
@@ -376,18 +378,29 @@ public class ChineseInput {
         }
 
         int savedKeysym = xServer.getKeySym(borrowedKey);
+        boolean pressed = false;
         try {
             xServer.setKeySym(borrowedKey, keysym);
             // 按下
             xServer.sendKeyEvent(borrowedKey, keysym, true);
+            pressed = true;
             // 短暂延迟，确保 XServer / Wine 能识别为独立击键
             Thread.sleep(charDelayMs);
             // 抬起
             xServer.sendKeyEvent(borrowedKey, keysym, false);
+            pressed = false;
             if (debugEnabled) {
                 log(String.format("注入 char='%s' keysym=0x%08X key=%d", ch, keysym, borrowedKey));
             }
         } finally {
+            // 中断（release/退出容器）或宿主异常时按键可能还停在下按态，这里补一次抬起
+            if (pressed) {
+                try {
+                    xServer.sendKeyEvent(borrowedKey, keysym, false);
+                } catch (Throwable ignore) {
+                    // 抬起失败不抛，避免掩盖原始异常
+                }
+            }
             // 无论成功失败都恢复原 keysym 并归还键
             try {
                 xServer.setKeySym(borrowedKey, savedKeysym);
@@ -400,10 +413,10 @@ public class ChineseInput {
 
     /** 从键池借一个空闲键码；全部占用时返回 -1。 */
     private synchronized int acquireKey() {
-        for (int i = 0; i < KEY_POOL.length; i++) {
+        for (int i = 0; i < keyPool.length; i++) {
             if (!occupied[i]) {
                 occupied[i] = true;
-                return KEY_POOL[i];
+                return keyPool[i];
             }
         }
         return -1;
@@ -411,8 +424,8 @@ public class ChineseInput {
 
     /** 归还键码到键池。 */
     private synchronized void releaseKey(int keyCode) {
-        for (int i = 0; i < KEY_POOL.length; i++) {
-            if (KEY_POOL[i] == keyCode) {
+        for (int i = 0; i < keyPool.length; i++) {
+            if (keyPool[i] == keyCode) {
                 occupied[i] = false;
                 return;
             }

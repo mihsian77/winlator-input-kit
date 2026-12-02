@@ -77,6 +77,11 @@ public class WinlatorXServerBridge implements XServerBridge {
 > 先写数组会不会让"该键位是否已映射"的检查误判？会，所以写的时候要同时改映射和发
 > 通知，别指望宿主的自动机制兜底。宿主需要在键位改动后广播 MappingNotify 给所有
 > 已完成握手的客户端，只发焦点窗口的话，切窗口后对方还在用旧映射。
+>
+> 这种情况下别直接用 `BranchPresets.bionic()`：它配的是 `dedicated(90)`，、
+> `needsMutableKeymap=false`，派发器不会保存和还原键符。改成
+> `SlotPolicies.custom(new int[]{90}, true, "BIONIC_KP0")`，同时让桥实现
+> `MutableKeymap`。只有当宿主的自动映射自带恢复时，才继续用 `bionic()`。
 
 ### 3. 在 Activity 中持有并使用
 

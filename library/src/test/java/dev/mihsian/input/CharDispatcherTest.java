@@ -227,4 +227,51 @@ public class CharDispatcherTest {
             assertEquals('1' + i, port.presses.get(i)[1]);
         }
     }
+
+    @Test
+    public void cancelPending_dropsQueuedCharsWithoutBreakingCurrentOne() throws InterruptedException {
+        BlockingPort port = new BlockingPort();
+        input = WinlatorInput.create(port, InputConfig.builder()
+                .pressDurationMs(1)
+                .build());
+
+        assertEquals(CommitResult.ACCEPTED, input.commit('a'));
+        await(port.presses, 1, 3000);
+        assertEquals(CommitResult.ACCEPTED, input.commit('b'));
+        assertEquals(CommitResult.ACCEPTED, input.commit('c'));
+        assertEquals(2, input.pending());
+
+        assertEquals(2, input.cancelPending());
+        assertEquals(0, input.pending());
+
+        port.gate.countDown();
+        await(port.releases, 1, 3000);
+        Thread.sleep(150);
+        assertEquals("取消后只应打完当前正在发送的那个字符", 1, port.presses.size());
+        assertEquals(1, port.releases.size());
+    }
+
+    @Test
+    public void fastInjection_appliesToLongBatchOnly() throws InterruptedException {
+        RecordingPort port = new RecordingPort();
+        input = WinlatorInput.create(port, InputConfig.builder()
+                .pressDurationMs(40)
+                .gapDurationMs(20)
+                .fastInjection(5, 1, 0)
+                .build());
+
+        long t0 = System.currentTimeMillis();
+        input.commitText("0123456789"); // 10 个码位，超过阈值 5 → 快速时序
+        await(port.releases, 10, 3000);
+        long fastElapsed = System.currentTimeMillis() - t0;
+        assertEquals(10, port.releases.size());
+        assertTrue("超过阈值应走 1ms/0ms 快速时序，实际 " + fastElapsed + "ms", fastElapsed < 200);
+
+        long t1 = System.currentTimeMillis();
+        input.commitText("abcd"); // 4 个码位，未超过阈值 → 普通 40ms/20ms
+        await(port.releases, 14, 3000);
+        long normalElapsed = System.currentTimeMillis() - t1;
+        assertEquals(14, port.releases.size());
+        assertTrue("未超过阈值应走普通时序，实际 " + normalElapsed + "ms", normalElapsed >= 180);
+    }
 }

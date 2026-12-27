@@ -6,6 +6,7 @@ import dev.mihsian.input.api.WinlatorInput;
 import dev.mihsian.input.core.SlotPool;
 import dev.mihsian.input.policy.SlotPolicies;
 import dev.mihsian.input.spi.MutableKeymap;
+import dev.mihsian.input.spi.ServerPort;
 import org.junit.Test;
 
 import java.util.ArrayList;
@@ -173,5 +174,21 @@ public class RegressionTest {
         assertTrue(KeyEventBridge.handle(input, KeyEventBridge.ACTION_DOWN, null, 0xA0));
         assertTrue(KeyEventBridge.handle(input, KeyEventBridge.ACTION_DOWN, null, 0x4E2D));
         input.shutdown();
+    }
+
+    /** 需要改键符的策略没有 MutableKeymap 时必须报错，不能静默跳过还原。 */
+    @Test
+    public void keymapRewritePolicyWithoutMutableKeymapIsRejected() {
+        ServerPort plain = new ServerPort() {
+            @Override public void press(int keycode, int keysym) { }
+            @Override public void release(int keycode) { }
+            @Override public boolean isAvailable() { return true; }
+        };
+        try {
+            WinlatorInput.create(plain, InputConfig.defaults());
+            fail("stub 池需要 MutableKeymap，应抛 IllegalArgumentException");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage().contains("MutableKeymap"));
+        }
     }
 }

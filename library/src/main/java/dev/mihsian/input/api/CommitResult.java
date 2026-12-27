@@ -14,5 +14,8 @@ public enum CommitResult {
     DROPPED_QUEUE_FULL,
 
     /** 宿主不可用（未初始化或已断开），本次字符被丢弃。 */
-    DROPPED_UNAVAILABLE
+    DROPPED_UNAVAILABLE,
+
+    /** 码位非法（越界或未配对的代理项），本次字符被丢弃。 */
+    DROPPED_INVALID
 }

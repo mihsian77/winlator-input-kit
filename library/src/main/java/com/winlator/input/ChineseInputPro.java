@@ -8,13 +8,15 @@ import android.view.KeyEvent;
 /**
  * Winlator 中文输入增强版。
  *
- * <p>在 {@link ChineseInput} 基础上增加"粘贴模式"：</p>
+ * <p>在 {@link ChineseInput} 基础上增加读取安卓系统剪贴板并按更稳的间隔逐字注入：</p>
  * <ul>
- *   <li>从系统剪贴板读取文本并整体入队，适用于 DNF / 乌龟服 / 传奇等
- *       <b>不接受逐字符快速注入</b>的游戏（这类游戏逐字发送会丢字或断字，
- *       一次性把成段文本送入队列反而更稳）；</li>
- *   <li>拦截 Ctrl+V 快捷键，自动粘贴剪贴板内容。</li>
+ *   <li>从系统剪贴板读取文本，整段展开后逐字符入队注入（不是 X11 剪贴板粘贴）；
+ *       适用于逐字发送会丢字或断字的游戏；</li>
+ *   <li>拦截 Ctrl+V 快捷键，自动读取剪贴板内容。</li>
  * </ul>
+ *
+ * <p>把文本放进 X11 CLIPBOARD 再模拟 Ctrl+V 的整段粘贴模式不在本类，
+ * 见 {@code dev.mihsian.input.api.WinlatorClipboard}。</p>
  */
 public class ChineseInputPro extends ChineseInput {
 

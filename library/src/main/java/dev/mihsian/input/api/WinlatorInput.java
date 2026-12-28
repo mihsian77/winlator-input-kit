@@ -15,12 +15,14 @@ import dev.mihsian.input.spi.ServerPort;
  *         public void release(int keycode)            { xServer.injectKeyRelease(map[keycode]); }
  *         public boolean isAvailable()                { return xServer.isConnected(); }
  *     },
- *     InputConfig.defaults()
+ *     InputConfig.builder().slotPolicy(SlotPolicies.dedicated(120)).build()
  * );
  * input.commitText("你好");
  * }</pre>
  *
- * <p>如果宿主的注入方法签名与上面不同，只改这两行；其余部分不用动。</p>
+ * <p>用桩键池（{@code InputConfig.defaults()} / {@code BranchPresets.bionic()}）时，
+ * 宿主端口还要实现 {@code MutableKeymap} 保存并还原键符，否则 {@code create} 会抛
+ * {@link IllegalArgumentException}。</p>
  */
 public final class WinlatorInput {
 
@@ -59,9 +61,29 @@ public final class WinlatorInput {
         return dispatcher.offerText(text);
     }
 
-    /** 提交单个字符。 */
+    /** 提交单个字符。代理项会返回 {@link CommitResult#DROPPED_INVALID}。 */
     public CommitResult commitChar(char ch) {
         return dispatcher.offer(ch);
+    }
+
+    /**
+     * 发送 {@code count} 个退格键。用于输入法删除已提交文本或宿主快捷删除；
+     * 数量超过快速注入阈值时整段按快速时序派发。
+     */
+    public CommitResult backspace(int count) {
+        return repeatControl('\b', count);
+    }
+
+    /** 发送 {@code count} 个 Delete 键（向后删除）。 */
+    public CommitResult deleteForward(int count) {
+        return repeatControl('\u007F', count);
+    }
+
+    private CommitResult repeatControl(char control, int count) {
+        if (count <= 0) return CommitResult.ACCEPTED;
+        char[] chars = new char[count];
+        java.util.Arrays.fill(chars, control);
+        return dispatcher.offerText(new String(chars));
     }
 
     /** 宿主当前是否可接收输入。 */
@@ -89,6 +111,16 @@ public final class WinlatorInput {
      */
     public void flushFallback() {
         dispatcher.flushFallback();
+    }
+
+    /**
+     * 丢弃尚未派发的字符（切换输入模式或关闭中文输入时用）。当前正在发送的字符会
+     * 正常抬键并还原键符，不中断线程、不清诊断计数。
+     *
+     * @return 被丢弃的字符数
+     */
+    public int cancelPending() {
+        return dispatcher.cancelPending();
     }
 
     /** 诊断快照，可 toString 直接贴出去。 */

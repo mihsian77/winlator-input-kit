@@ -7,7 +7,7 @@ import dev.mihsian.input.policy.SlotPolicies;
 /**
  * 各分支的现成配置。
  *
- * <p>这些取值不是猜的，来自对两个整合版 APK 的逆向结论：</p>
+ * <p>这些取值来自对各 Winlator 分支实现的核对：</p>
  * <ul>
  *   <li>bionic 系：{@code X11ClipboardManager} 用固定小键盘 KP_0 作载体，
  *       keysym 走标准 Unicode 写法（超出 Latin-1 才加 0x01000000）</li>
@@ -31,11 +31,23 @@ public final class BranchPresets {
 
     /**
      * bionic 系（含 BionicHub 及其衍生）。
+     *
+     * <p>该系 {@code InputDeviceManager.onKeyPress} 在键位表没有目标 keysym 时会自动
+     * 改写映射并发 {@code MappingNotify}，但 {@code onKeyRelease} 不还原，桩键会停在
+     * 最后输入的字符上。所以这里使用会保存/还原键符的键位策略，宿主必须实现
+     * {@code MutableKeymap} 并在 {@code setKeysym} 里广播映射通知。</p>
+     *
+     * <p>时序沿用 {@code X11ClipboardManager} 的注入模式：普通按下 15ms、间隔 25ms；
+     * 一段超过 30 字时整段改用按下 8ms、间隔 15ms。</p>
      */
     public static InputConfig.Builder bionic() {
         return InputConfig.builder()
                 .keysymPolicy(KeysymPolicies.unicode())
-                .slotPolicy(SlotPolicies.dedicated(BIONIC_CARRIER_KEYCODE));
+                .slotPolicy(SlotPolicies.custom(
+                        new int[]{BIONIC_CARRIER_KEYCODE}, true, "BIONIC_KP0"))
+                .pressDurationMs(15)
+                .gapDurationMs(25)
+                .fastInjection(30, 8, 15);
     }
 
     /**

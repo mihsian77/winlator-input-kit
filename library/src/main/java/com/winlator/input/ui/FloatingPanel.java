@@ -39,12 +39,17 @@ public final class FloatingPanel implements View.OnClickListener, View.OnLongCli
     }
 
     private final Context context;
+    private final FrameLayout container;
     private final SharedPreferences prefs;
     private final String posKeyPrefix;
     private final Callback callback;
 
     private final LinearLayout layout;
     private final FrameLayout.LayoutParams dragLp;
+    private final int touchSlop;
+
+    private float buttonSizeDp;
+    private float panelAlpha;
 
     private float dragStartX, dragStartY;
     private int dragLpX, dragLpY;
@@ -53,12 +58,16 @@ public final class FloatingPanel implements View.OnClickListener, View.OnLongCli
     private FloatingPanel(Context context, FrameLayout container,
                           SharedPreferences prefs, String posKeyPrefix, Callback callback) {
         this.context = context;
+        this.container = container;
         this.prefs = prefs;
         this.posKeyPrefix = posKeyPrefix;
         this.callback = callback;
 
         this.layout = new LinearLayout(context);
         this.layout.setOrientation(LinearLayout.VERTICAL);
+        this.buttonSizeDp = sanitizeButtonSizeDp(prefs.getFloat(posKeyPrefix + "_button_size_dp", 0f));
+        this.panelAlpha = sanitizeAlpha(prefs.getFloat(posKeyPrefix + "_alpha", 1f));
+        this.layout.setAlpha(panelAlpha);
 
         this.dragLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -75,46 +84,113 @@ public final class FloatingPanel implements View.OnClickListener, View.OnLongCli
             this.dragLp.topMargin = prefs.getInt(posKeyPrefix + "_y", dp(8));
         }
 
-        final int slop = dp(6);
-        this.layout.setOnTouchListener((v, ev) -> {
-            switch (ev.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN:
-                    dragStartX = ev.getRawX();
-                    dragStartY = ev.getRawY();
-                    dragLpX = dragLp.leftMargin;
-                    dragLpY = dragLp.topMargin;
-                    dragging = false;
-                    return false;
-                case MotionEvent.ACTION_MOVE: {
-                    float dx = ev.getRawX() - dragStartX;
-                    float dy = ev.getRawY() - dragStartY;
-                    if (!dragging && Math.hypot(dx, dy) > slop) dragging = true;
-                    if (dragging) {
-                        dragLp.gravity = Gravity.TOP | Gravity.START;
-                        dragLp.rightMargin = 0;
-                        dragLp.leftMargin = Math.max(0, dragLpX + (int) dx);
-                        dragLp.topMargin = Math.max(0, dragLpY + (int) dy);
-                        layout.setLayoutParams(dragLp);
-                        return true;
-                    }
-                    return false;
-                }
-                case MotionEvent.ACTION_UP:
-                    if (dragging) {
-                        prefs.edit()
-                                .putInt(posKeyPrefix + "_x", dragLp.leftMargin)
-                                .putInt(posKeyPrefix + "_y", dragLp.topMargin)
-                                .apply();
-                        dragging = false;
-                        return true;
-                    }
-                    return false;
-                default:
-                    return false;
-            }
-        });
+        this.touchSlop = dp(6);
+        this.layout.setOnTouchListener(this::handleTouch);
 
         container.addView(layout, dragLp);
+
+        // 首次布局、旋转或容器尺寸变化后把面板夹回可见区域；不能只在 attach 时 post 一次，
+        // 那时 layout 还没测量，宽高都是 0。
+        View.OnLayoutChangeListener clampListener = (v, l, t, r, b, ol, ot, or, ob) -> {
+            if (!dragging && (r - l != or - ol || b - t != ob - ot)) clampIntoContainer();
+        };
+        container.addOnLayoutChangeListener(clampListener);
+        layout.addOnLayoutChangeListener(clampListener);
+        container.post(this::clampIntoContainer);
+    }
+
+    /**
+     * 面板本身和每个按钮共用同一个拖拽处理：从按钮上按下时先不消费 DOWN，保留点击和长按；
+     * 超过触摸阈值后才接管后续事件并取消按钮按压态。
+     */
+    private boolean handleTouch(View v, MotionEvent ev) {
+        boolean fromLayout = (v == layout);
+        switch (ev.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                dragStartX = ev.getRawX();
+                dragStartY = ev.getRawY();
+                dragLpX = dragLp.leftMargin;
+                dragLpY = dragLp.topMargin;
+                dragging = false;
+                return fromLayout;
+            case MotionEvent.ACTION_MOVE: {
+                float dx = ev.getRawX() - dragStartX;
+                float dy = ev.getRawY() - dragStartY;
+                if (!dragging && Math.hypot(dx, dy) > touchSlop) {
+                    dragging = true;
+                    v.setPressed(false);
+                    v.cancelLongPress();
+                }
+                if (dragging) {
+                    applyDrag(dx, dy);
+                    return true;
+                }
+                return fromLayout;
+            }
+            case MotionEvent.ACTION_UP: {
+                boolean wasDragging = dragging;
+                if (wasDragging) persistPosition();
+                dragging = false;
+                return fromLayout || wasDragging;
+            }
+            case MotionEvent.ACTION_CANCEL: {
+                boolean wasDragging = dragging;
+                dragging = false;
+                return fromLayout || wasDragging;
+            }
+            default:
+                return fromLayout && dragging;
+        }
+    }
+
+    private void applyDrag(float dx, float dy) {
+        dragLp.gravity = Gravity.TOP | Gravity.START;
+        dragLp.rightMargin = 0;
+        int maxLeft = Math.max(0, container.getWidth() - layout.getWidth());
+        int maxTop = Math.max(0, container.getHeight() - layout.getHeight());
+        dragLp.leftMargin = clamp(dragLpX + (int) dx, 0, maxLeft);
+        dragLp.topMargin = clamp(dragLpY + (int) dy, 0, maxTop);
+        layout.setLayoutParams(dragLp);
+    }
+
+    private void persistPosition() {
+        prefs.edit()
+                .putInt(posKeyPrefix + "_x", dragLp.leftMargin)
+                .putInt(posKeyPrefix + "_y", dragLp.topMargin)
+                .apply();
+    }
+
+    /** 把面板夹回容器范围内，并把修正后的位置写回。 */
+    private void clampIntoContainer() {
+        int cw = container.getWidth();
+        int ch = container.getHeight();
+        if (cw <= 0 || ch <= 0) return;
+        int lw = layout.getWidth();
+        int lh = layout.getHeight();
+        if (lw <= 0 || lh <= 0) return;
+        int left = (dragLp.gravity & Gravity.END) != 0
+                ? cw - lw - dragLp.rightMargin
+                : dragLp.leftMargin;
+        int top = dragLp.topMargin;
+        int maxLeft = Math.max(0, cw - lw);
+        int maxTop = Math.max(0, ch - lh);
+        int clampedLeft = clamp(left, 0, maxLeft);
+        int clampedTop = clamp(top, 0, maxTop);
+        if (clampedLeft == left && clampedTop == top
+                && (dragLp.gravity & Gravity.END) == 0) return;
+        dragLp.gravity = Gravity.TOP | Gravity.START;
+        dragLp.rightMargin = 0;
+        dragLp.leftMargin = clampedLeft;
+        dragLp.topMargin = clampedTop;
+        layout.setLayoutParams(dragLp);
+        prefs.edit()
+                .putInt(posKeyPrefix + "_x", clampedLeft)
+                .putInt(posKeyPrefix + "_y", clampedTop)
+                .apply();
+    }
+
+    private static int clamp(int value, int min, int max) {
+        return Math.max(min, Math.min(value, max));
     }
 
     /**
@@ -151,6 +227,8 @@ public final class FloatingPanel implements View.OnClickListener, View.OnLongCli
         button.setTag(tag);
         button.setOnClickListener(this);
         button.setOnLongClickListener(this);
+        button.setOnTouchListener(this::handleTouch);
+        applyButtonSize(button);
 
         if (layout.getChildCount() > 0) {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -161,6 +239,63 @@ public final class FloatingPanel implements View.OnClickListener, View.OnLongCli
         }
         layout.addView(button);
         return button;
+    }
+
+    /**
+     * 设置每个按钮的最小宽高（dp）。0 表示按内容自适应（默认）。
+     * 已创建的按钮和之后通过 {@link #addButton} 新增的按钮都会生效，并写入位置偏好同一份
+     * {@link SharedPreferences}。
+     */
+    public void setButtonSizeDp(float sizeDp) {
+        this.buttonSizeDp = sanitizeButtonSizeDp(sizeDp);
+        prefs.edit().putFloat(posKeyPrefix + "_button_size_dp", buttonSizeDp).apply();
+        for (int i = 0; i < layout.getChildCount(); i++) {
+            View child = layout.getChildAt(i);
+            if (child instanceof TextView) applyButtonSize((TextView) child);
+        }
+        layout.requestLayout();
+    }
+
+    /** 当前按钮最小尺寸（dp）；0 表示按内容自适应。 */
+    public float getButtonSizeDp() {
+        return buttonSizeDp;
+    }
+
+    /**
+     * 设置整个悬浮面板的透明度（0f~1f，默认 1f），并写入同一份 {@link SharedPreferences}。
+     * 透明度只影响绘制，不改变点击区域。
+     */
+    public void setAlpha(float alpha) {
+        this.panelAlpha = sanitizeAlpha(alpha);
+        layout.setAlpha(panelAlpha);
+        prefs.edit().putFloat(posKeyPrefix + "_alpha", panelAlpha).apply();
+    }
+
+    /** 当前面板透明度（0f~1f）。 */
+    public float getAlpha() {
+        return panelAlpha;
+    }
+
+    private void applyButtonSize(TextView button) {
+        if (button == null) return;
+        if (buttonSizeDp <= 0f) {
+            button.setMinimumWidth(0);
+            button.setMinimumHeight(0);
+            return;
+        }
+        int sizePx = dp(buttonSizeDp);
+        button.setMinimumWidth(sizePx);
+        button.setMinimumHeight(sizePx);
+    }
+
+    private static float sanitizeButtonSizeDp(float sizeDp) {
+        if (Float.isNaN(sizeDp) || Float.isInfinite(sizeDp) || sizeDp <= 0f) return 0f;
+        return Math.min(sizeDp, 160f);
+    }
+
+    private static float sanitizeAlpha(float alpha) {
+        if (Float.isNaN(alpha)) return 1f;
+        return Math.max(0f, Math.min(1f, alpha));
     }
 
     @Override
@@ -187,6 +322,11 @@ public final class FloatingPanel implements View.OnClickListener, View.OnLongCli
     }
 
     private int dp(int value) {
+        float density = context.getResources().getDisplayMetrics().density;
+        return (int) (value * density + 0.5f);
+    }
+
+    private int dp(float value) {
         float density = context.getResources().getDisplayMetrics().density;
         return (int) (value * density + 0.5f);
     }

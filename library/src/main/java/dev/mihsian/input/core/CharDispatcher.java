@@ -22,6 +22,9 @@ import java.util.concurrent.TimeUnit;
  *
  * <p>队列里存的是<b>码位</b>而不是 char：代理对（emoji、部分生僻字）必须先展开成
  * 完整码位再算 keysym，否则会被拆成两个代理值，发出去两个都不对。</p>
+ *
+ * <p>每个队列项带着按下/抬起间隔入队：{@link #offer(int)} 用普通时序，
+ * {@link #offerText(CharSequence)} 在码位数超过快速阈值时整段改用快速时序。</p>
  */
 public final class CharDispatcher {
 
@@ -31,19 +34,35 @@ public final class CharDispatcher {
     /** 键位池空时等待多久再试一次（毫秒）。 */
     private static final long SLOT_RETRY_WAIT_MS = 20L;
 
+    private static final class Item {
+        final int codepoint;
+        final int pressMs;
+        final int gapMs;
+
+        Item(int codepoint, int pressMs, int gapMs) {
+            this.codepoint = codepoint;
+            this.pressMs = pressMs;
+            this.gapMs = gapMs;
+        }
+    }
+
     private final ServerPort port;
     private final MutableKeymap mutable;
     private final KeysymPolicy keysymPolicy;
     private final SlotPolicy slotPolicy;
     private final SlotPool pool;
     private final int pressDurationMs;
+    private final int gapDurationMs;
+    private final int fastThreshold;
+    private final int fastPressDurationMs;
+    private final int fastGapDurationMs;
     private final Logger logger;
     private final FallbackSink fallback;
     private final int fallbackLimit;
     private final StringBuilder fallbackBuffer = new StringBuilder();
     private final Object fallbackLock = new Object();
     private final dev.mihsian.input.diag.Counters counters = new dev.mihsian.input.diag.Counters();
-    private final BlockingQueue<Integer> queue;
+    private final BlockingQueue<Item> queue;
 
     private final Object lock = new Object();
     private volatile Thread worker;
@@ -56,7 +75,15 @@ public final class CharDispatcher {
         this.mutable = (port instanceof MutableKeymap) ? (MutableKeymap) port : null;
         this.keysymPolicy = config.keysymPolicy();
         this.slotPolicy = config.slotPolicy();
+        if (slotPolicy.needsMutableKeymap() && mutable == null) {
+            throw new IllegalArgumentException(
+                    "slotPolicy=" + slotPolicy.name() + " 需要宿主实现 MutableKeymap 保存并还原键符");
+        }
         this.pressDurationMs = config.pressDurationMs();
+        this.gapDurationMs = config.gapDurationMs();
+        this.fastThreshold = config.fastThreshold();
+        this.fastPressDurationMs = config.fastPressDurationMs();
+        this.fastGapDurationMs = config.fastGapDurationMs();
         this.logger = config.logger();
         this.fallback = config.fallbackSink();
         this.fallbackLimit = config.fallbackLimit();
@@ -70,38 +97,22 @@ public final class CharDispatcher {
      * 提交单个码位。
      */
     public CommitResult offer(int codepoint) {
-        if (shutdown) return CommitResult.DROPPED_UNAVAILABLE;
-        if (!isAvailable()) {
-            if (fallback != null) {
-                appendFallback(codepoint);
-                return CommitResult.ACCEPTED;
-            }
-            counters.onDroppedUnavailable();
-            logger.warn("宿主不可用，丢弃码位 U+" + Integer.toHexString(codepoint), null);
-            return CommitResult.DROPPED_UNAVAILABLE;
-        }
-        if (!queue.offer(codepoint)) {
-            if (fallback != null) {
-                appendFallback(codepoint);
-                return CommitResult.ACCEPTED;
-            }
-            counters.onDroppedQueueFull();
-            logger.warn("队列已满，丢弃码位 U+" + Integer.toHexString(codepoint), null);
-            return CommitResult.DROPPED_QUEUE_FULL;
-        }
-        counters.onAccepted();
-        counters.onQueueDepth(queue.size());
-        ensureWorker();
-        return CommitResult.ACCEPTED;
+        return enqueue(codepoint, pressDurationMs, gapDurationMs);
     }
 
     /**
      * 提交一段文本。代理对会被正确展开成单个码位。
      *
+     * <p>码位数超过 {@code fastThreshold} 时整段改用快速按下/间隔时序；阈值未开启时
+     * 始终用普通时序。</p>
+     *
      * <p>遇到队列满时停止继续入队并返回该结果，已经入队的部分不会回滚。</p>
      */
     public CommitResult offerText(CharSequence text) {
         if (text == null || text.length() == 0) return CommitResult.ACCEPTED;
+        boolean fast = fastThreshold > 0 && codePointCount(text) > fastThreshold;
+        int pressMs = fast ? fastPressDurationMs : pressDurationMs;
+        int gapMs = fast ? fastGapDurationMs : gapDurationMs;
         CommitResult last = CommitResult.ACCEPTED;
         int i = 0;
         int len = text.length();
@@ -115,10 +126,61 @@ public final class CharDispatcher {
                 cp = c;
                 i += 1;
             }
-            last = offer(cp);
+            last = enqueue(cp, pressMs, gapMs);
             if (last != CommitResult.ACCEPTED) return last;
         }
         return last;
+    }
+
+    private static boolean isValidCodepoint(int codepoint) {
+        return Character.isValidCodePoint(codepoint)
+                && !(codepoint >= Character.MIN_SURROGATE && codepoint <= Character.MAX_SURROGATE);
+    }
+
+    private static int codePointCount(CharSequence text) {
+        int count = 0;
+        int i = 0;
+        int len = text.length();
+        while (i < len) {
+            char c = text.charAt(i);
+            if (Character.isHighSurrogate(c) && i + 1 < len && Character.isLowSurrogate(text.charAt(i + 1))) {
+                i += 2;
+            } else {
+                i += 1;
+            }
+            count++;
+        }
+        return count;
+    }
+
+    private CommitResult enqueue(int codepoint, int pressMs, int gapMs) {
+        if (!isValidCodepoint(codepoint)) {
+            logger.warn("非法码位，丢弃 U+" + Integer.toHexString(codepoint), null);
+            return CommitResult.DROPPED_INVALID;
+        }
+        if (shutdown) return CommitResult.DROPPED_UNAVAILABLE;
+        if (!isAvailable()) {
+            if (fallback != null) {
+                appendFallback(codepoint);
+                return CommitResult.ACCEPTED;
+            }
+            counters.onDroppedUnavailable();
+            logger.warn("宿主不可用，丢弃码位 U+" + Integer.toHexString(codepoint), null);
+            return CommitResult.DROPPED_UNAVAILABLE;
+        }
+        if (!queue.offer(new Item(codepoint, pressMs, gapMs))) {
+            if (fallback != null) {
+                appendFallback(codepoint);
+                return CommitResult.ACCEPTED;
+            }
+            counters.onDroppedQueueFull();
+            logger.warn("队列已满，丢弃码位 U+" + Integer.toHexString(codepoint), null);
+            return CommitResult.DROPPED_QUEUE_FULL;
+        }
+        counters.onAccepted();
+        counters.onQueueDepth(queue.size());
+        ensureWorker();
+        return CommitResult.ACCEPTED;
     }
 
     // ---------------------------------------------------------------- 状态
@@ -173,6 +235,18 @@ public final class CharDispatcher {
     /** 诊断快照。 */
     public DiagSnapshot diag() {
         return counters.snapshot();
+    }
+
+    /**
+     * 丢弃尚未派发的字符，不清配置、不关线程。对应各分支切换输入模式时清空注入队列
+     * 的行为：已经开始的当前字符会正常抬键并还原键符，后面的不再发。
+     *
+     * @return 被丢弃的字符数
+     */
+    public int cancelPending() {
+        int dropped = queue.size();
+        queue.clear();
+        return dropped;
     }
 
     /**
@@ -236,14 +310,14 @@ public final class CharDispatcher {
     private void loop() {
         try {
             while (!shutdown) {
-                Integer cp;
+                Item item;
                 try {
-                    cp = queue.poll(IDLE_POLL_MS, TimeUnit.MILLISECONDS);
+                    item = queue.poll(IDLE_POLL_MS, TimeUnit.MILLISECONDS);
                 } catch (InterruptedException ie) {
                     Thread.currentThread().interrupt();
                     return;
                 }
-                if (cp == null) {
+                if (item == null) {
                     synchronized (lock) {
                         if (queue.isEmpty()) {
                             worker = null;
@@ -252,7 +326,7 @@ public final class CharDispatcher {
                     }
                     continue;
                 }
-                dispatch(cp);
+                dispatch(item);
             }
         } catch (Throwable t) {
             logger.warn("派发线程异常退出", t);
@@ -263,7 +337,16 @@ public final class CharDispatcher {
         }
     }
 
-    private void dispatch(int codepoint) {
+    private void dispatch(Item item) {
+        int codepoint = item.codepoint;
+
+        if (!isAvailable()) {
+            counters.onFailed();
+            logger.warn("派发时宿主不可用，丢弃 U+" + Integer.toHexString(codepoint), null);
+            if (fallback != null) appendFallback(codepoint);
+            return;
+        }
+
         int keysym = keysymPolicy.toKeysym(codepoint);
 
         int slot = pool.acquire();
@@ -279,6 +362,7 @@ public final class CharDispatcher {
         if (slot == SlotPool.NONE) {
             counters.onFailed();
             logger.warn("键位池全部占用，丢弃 U+" + Integer.toHexString(codepoint), null);
+            if (fallback != null) appendFallback(codepoint);
             return;
         }
 
@@ -294,7 +378,7 @@ public final class CharDispatcher {
             }
             port.press(slot, keysym);
             pressed = true;
-            Thread.sleep(pressDurationMs);
+            Thread.sleep(item.pressMs);
         }
         catch (Throwable t) {
             logger.warn("派发 U+" + Integer.toHexString(codepoint) + " 失败", t);
@@ -319,6 +403,13 @@ public final class CharDispatcher {
             }
             pool.release(slot);
             counters.onLatency((System.nanoTime() - startNs) / 1_000_000L);
+        }
+        if (item.gapMs > 0) {
+            try {
+                Thread.sleep(item.gapMs);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 }

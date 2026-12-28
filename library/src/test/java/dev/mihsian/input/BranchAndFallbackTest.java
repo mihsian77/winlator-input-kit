@@ -3,8 +3,10 @@ package dev.mihsian.input;
 import dev.mihsian.input.android.KeyEventBridge;
 import dev.mihsian.input.api.CommitResult;
 import dev.mihsian.input.api.InputConfig;
+import dev.mihsian.input.api.WinlatorClipboard;
 import dev.mihsian.input.api.WinlatorInput;
 import dev.mihsian.input.branch.BranchPresets;
+import dev.mihsian.input.spi.ClipboardPort;
 import dev.mihsian.input.spi.FallbackSink;
 import dev.mihsian.input.spi.MutableKeymap;
 import org.junit.After;
@@ -66,14 +68,19 @@ public class BranchAndFallbackTest {
     // ------------------------------------------------------------ 分支预设
 
     @Test
-    public void bionicPresetUsesKpZeroCarrier() {
+    public void bionicPresetUsesKpZeroCarrierWithKeymapRestore() {
         InputConfig cfg = BranchPresets.bionic().build();
-        assertEquals("DEDICATED", cfg.slotPolicy().name());
+        assertEquals("BIONIC_KP0", cfg.slotPolicy().name());
         assertArrayEquals(new int[]{90}, cfg.slotPolicy().keycodes());
-        assertFalse(cfg.slotPolicy().needsMutableKeymap());
+        assertTrue("bionic 宿主只改写不还原，必须走键符保存/还原", cfg.slotPolicy().needsMutableKeymap());
         assertEquals("UNICODE", cfg.keysymPolicy().name());
         assertEquals(0x01004E2D, cfg.keysymPolicy().toKeysym(0x4E2D));
         assertEquals(0x61, cfg.keysymPolicy().toKeysym('a'));
+        assertEquals(15, cfg.pressDurationMs());
+        assertEquals(25, cfg.gapDurationMs());
+        assertEquals(30, cfg.fastThreshold());
+        assertEquals(8, cfg.fastPressDurationMs());
+        assertEquals(15, cfg.fastGapDurationMs());
     }
 
     @Test
@@ -194,6 +201,45 @@ public class BranchAndFallbackTest {
         assertFalse(KeyEventBridge.handle(input, KeyEventBridge.ACTION_DOWN, null, '\n'));
         assertFalse(KeyEventBridge.handle(input, KeyEventBridge.ACTION_UP, null, 'a'));
         assertFalse(KeyEventBridge.handle(input, KeyEventBridge.ACTION_MULTIPLE, "", 0));
+    }
+
+    @Test
+    public void multipleActionRepeatEnqueuesExtraChars() throws Exception {
+        RecordingPort port = new RecordingPort();
+        input = WinlatorInput.create(port, BranchPresets.bionic().build());
+
+        assertTrue(KeyEventBridge.handle(input, KeyEventBridge.ACTION_MULTIPLE, "中", 'a', 2));
+        awaitPresses(port, 3);
+        assertEquals(0x01004E2D, port.presses.get(0)[1]);
+        assertEquals(0x61, port.presses.get(1)[1]);
+        assertEquals(0x61, port.presses.get(2)[1]);
+    }
+
+    @Test
+    public void clipboardBridgeOnlySubmitsMultipleText() throws Exception {
+        final List<String> pasted = Collections.synchronizedList(new ArrayList<>());
+        final boolean[] available = {true};
+        WinlatorClipboard clipboard = WinlatorClipboard.create(new ClipboardPort() {
+            @Override public void setClipboardText(String text) { pasted.add(text); }
+            @Override public void sendPasteShortcut() { }
+            @Override public boolean isAvailable() { return available[0]; }
+        }, 0);
+        try {
+            assertTrue(KeyEventBridge.handleClipboard(clipboard, KeyEventBridge.ACTION_MULTIPLE, "你好"));
+            long deadline = System.currentTimeMillis() + 2000;
+            while (pasted.isEmpty() && System.currentTimeMillis() < deadline) Thread.sleep(5);
+            assertEquals(1, pasted.size());
+            assertEquals("你好", pasted.get(0));
+
+            assertFalse(KeyEventBridge.handleClipboard(clipboard, KeyEventBridge.ACTION_DOWN, null));
+            assertFalse(KeyEventBridge.handleClipboard(clipboard, KeyEventBridge.ACTION_MULTIPLE, ""));
+            assertFalse(KeyEventBridge.handleClipboard(null, KeyEventBridge.ACTION_MULTIPLE, "你好"));
+
+            available[0] = false;
+            assertFalse(KeyEventBridge.handleClipboard(clipboard, KeyEventBridge.ACTION_MULTIPLE, "不可用"));
+        } finally {
+            clipboard.shutdown();
+        }
     }
 
     private static void awaitPresses(RecordingPort port, int expected) throws InterruptedException {
